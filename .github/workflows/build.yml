@@ -1,5 +1,4 @@
-
-name: Build DYYY for LiveContainer
+name: Build DYYY dylib
 
 on:
   workflow_dispatch:
@@ -7,84 +6,92 @@ on:
     branches:
       - main
 
-permissions:
-  contents: read
-
 jobs:
   build:
     runs-on: macos-latest
 
     steps:
-      # 1. 下载源码
+      # 1. 下载仓库源码
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          submodules: recursive
+          submodules: true
 
-      # 2. 获取 Theos 缓存版本
-      - name: Check Theos version
+      # 2. 缓存 Theos
+      - name: Check Theos cache key
         run: |
-          echo "upstream_heads=$(git ls-remote https://github.com/roothide/theos HEAD | cut -f1)-$(git ls-remote https://github.com/theos/sdks HEAD | cut -f1)" >> "$GITHUB_ENV"
+          echo "upstream_heads=$(git ls-remote https://github.com/roothide/theos HEAD | cut -f 1)-$(git ls-remote https://github.com/theos/sdks HEAD | cut -f 1)" >> "$GITHUB_ENV"
 
-      # 3. 缓存 Theos
       - name: Cache Theos
         uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/theos
           key: ${{ runner.os }}-${{ env.upstream_heads }}
 
-      # 4. 安装 Theos
+      # 3. 配置 Theos 环境
       - name: Prepare Theos
         uses: huami1314/theos-action@main
 
-      # 5. 配置 GNU Make
+      # 4. 配置 GNU Make
       - name: Setup GNU Make
         run: |
           echo "$(brew --prefix)/opt/make/libexec/gnubin" >> "$GITHUB_PATH"
 
-      # 6. 编译 dylib
+      # 5. 编译 arm64 和 arm64e
       - name: Build DYYY
-        env:
-          GITHUB_ACTIONS: true
+        run: |
+          make clean
+          make FINALPACKAGE=1 ARCHS="arm64 arm64e" -j$(sysctl -n hw.ncpu)
+
+      # 6. 检查并整理 dylib
+      - name: Prepare DYYY dylib
         run: |
           set -e
 
-          make clean
-
-          make FINALPACKAGE=1 ARCHS="arm64 arm64e" \
-            -j$(sysctl -n hw.ncpu)
-
-          echo "Searching DYYY.dylib..."
-
           mkdir -p dist
 
-          DYLIB=$(find .theos/obj -type f \
-            -name "DYYY.dylib" | head -n 1)
+          echo "查找编译生成的 DYYY.dylib..."
+          DYLIB_PATH=$(find .theos/obj -name "DYYY.dylib" -type f | head -n 1)
 
-          if [ -z "$DYLIB" ]; then
-            echo "DYYY.dylib not found!"
+          if [ -z "$DYLIB_PATH" ]; then
+            echo "错误：没有找到 DYYY.dylib"
+            find .theos -name "*.dylib" -type f
             exit 1
           fi
 
-          cp "$DYLIB" dist/DYYY.dylib
-          cp DYYY.plist dist/DYYY.plist
+          cp "$DYLIB_PATH" dist/DYYY.dylib
 
-          # 检查架构
+          echo "查找 DYYY.plist..."
+          PLIST_PATH=$(find . -maxdepth 3 -name "DYYY.plist" -type f | head -n 1)
+
+          if [ -z "$PLIST_PATH" ]; then
+            echo "错误：没有找到 DYYY.plist"
+            exit 1
+          fi
+
+          cp "$PLIST_PATH" dist/DYYY.plist
+
+          echo "检查文件类型..."
           file dist/DYYY.dylib
+
+          echo "检查架构..."
           lipo -info dist/DYYY.dylib
 
-          lipo -verify_arch arm64 dist/DYYY.dylib
-          lipo -verify_arch arm64e dist/DYYY.dylib
+          # 注意：-verify_arch 后面的架构参数顺序
+          lipo dist/DYYY.dylib -verify_arch arm64
+          lipo dist/DYYY.dylib -verify_arch arm64e
 
-          # 检查动态库依赖
+          echo "检查动态库依赖..."
           otool -L dist/DYYY.dylib
 
-          # 打包
+      # 7. 打包
+      - name: Package DYYY
+        run: |
           cd dist
-          zip -9 DYYY-LiveContainer.zip \
-            DYYY.dylib DYYY.plist
+          zip -r ../DYYY-LiveContainer.zip DYYY.dylib DYYY.plist
+          cd ..
 
-      # 7. 上传编译产物
+      # 8. 上传构建产物
       - name: Upload DYYY
         uses: actions/upload-artifact@v4
         with:
@@ -92,6 +99,5 @@ jobs:
           path: |
             dist/DYYY.dylib
             dist/DYYY.plist
-            dist/DYYY-LiveContainer.zip
+            DYYY-LiveContainer.zip
           if-no-files-found: error
-          retention-days: 30
