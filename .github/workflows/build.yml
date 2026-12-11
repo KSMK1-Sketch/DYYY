@@ -1,49 +1,97 @@
-name: build deb
+
+name: Build DYYY for LiveContainer
 
 on:
+  workflow_dispatch:
   push:
-    branches-ignore:
-      - dev
-  pull_request:
-    branches-ignore:
-      - dev
+    branches:
+      - main
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: macos-latest
 
     steps:
-      - uses: actions/checkout@v4.2.2
+      # 1. 下载源码
+      - name: Checkout
+        uses: actions/checkout@v4
         with:
-          submodules: true
+          submodules: recursive
 
-      - name: Check cache
+      # 2. 获取 Theos 缓存版本
+      - name: Check Theos version
         run: |
-          echo upstream_heads=`git ls-remote https://github.com/roothide/theos | head -n 1 | cut -f 1`-`git ls-remote https://github.com/theos/sdks | head -n 1 | cut -f 1` >> $GITHUB_ENV
+          echo "upstream_heads=$(git ls-remote https://github.com/roothide/theos HEAD | cut -f1)-$(git ls-remote https://github.com/theos/sdks HEAD | cut -f1)" >> "$GITHUB_ENV"
 
-      - name: Use cache
-        id: cache
-        uses: actions/cache@v4.2.1
+      # 3. 缓存 Theos
+      - name: Cache Theos
+        uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/theos
           key: ${{ runner.os }}-${{ env.upstream_heads }}
 
+      # 4. 安装 Theos
       - name: Prepare Theos
         uses: huami1314/theos-action@main
 
+      # 5. 配置 GNU Make
       - name: Setup GNU Make
         run: |
-          echo "$(brew --prefix)/opt/make/libexec/gnubin" >> $GITHUB_PATH
+          echo "$(brew --prefix)/opt/make/libexec/gnubin" >> "$GITHUB_PATH"
 
-      - name: Build package
+      # 6. 编译 dylib
+      - name: Build DYYY
+        env:
+          GITHUB_ACTIONS: true
         run: |
-          rm -f packages/*
-          make package FINALPACKAGE=1 -j$(sysctl -n hw.ncpu)
-          make package THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1 -j$(sysctl -n hw.ncpu)
-          make package THEOS_PACKAGE_SCHEME=roothide FINALPACKAGE=1 -j$(sysctl -n hw.ncpu)
+          set -e
 
-      - name: Upload specific Deb packages
-        uses: actions/upload-artifact@v4.6.0
+          make clean
+
+          make FINALPACKAGE=1 ARCHS="arm64 arm64e" \
+            -j$(sysctl -n hw.ncpu)
+
+          echo "Searching DYYY.dylib..."
+
+          mkdir -p dist
+
+          DYLIB=$(find .theos/obj -type f \
+            -name "DYYY.dylib" | head -n 1)
+
+          if [ -z "$DYLIB" ]; then
+            echo "DYYY.dylib not found!"
+            exit 1
+          fi
+
+          cp "$DYLIB" dist/DYYY.dylib
+          cp DYYY.plist dist/DYYY.plist
+
+          # 检查架构
+          file dist/DYYY.dylib
+          lipo -info dist/DYYY.dylib
+
+          lipo -verify_arch arm64 dist/DYYY.dylib
+          lipo -verify_arch arm64e dist/DYYY.dylib
+
+          # 检查动态库依赖
+          otool -L dist/DYYY.dylib
+
+          # 打包
+          cd dist
+          zip -9 DYYY-LiveContainer.zip \
+            DYYY.dylib DYYY.plist
+
+      # 7. 上传编译产物
+      - name: Upload DYYY
+        uses: actions/upload-artifact@v4
         with:
-          name: DYYY
-          path: ${{ github.workspace }}/packages/*.deb
+          name: DYYY-LiveContainer
+          path: |
+            dist/DYYY.dylib
+            dist/DYYY.plist
+            dist/DYYY-LiveContainer.zip
+          if-no-files-found: error
+          retention-days: 30
